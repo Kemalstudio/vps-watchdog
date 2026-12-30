@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -134,6 +135,77 @@ class BrokenCheckTest(unittest.TestCase):
         self.assertEqual([event.key for event in events], ["check:service"])
         watchdog.mark_sent(events, checks, 1)
         self.assertEqual(watchdog.evaluate([], set(), checks, 2, 24)[0].kind, "recovered")
+
+
+class LanguageTest(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(watchdog.set_language, "en")
+
+    def test_translations_keep_the_same_placeholders(self):
+        for english, russian in watchdog.RUSSIAN.items():
+            pattern = r"%(?:\.\d)?[sdf%]"
+            self.assertEqual(re.findall(pattern, english), re.findall(pattern, russian), english)
+
+    def test_every_text_is_translated(self):
+        with open(watchdog.__file__, encoding="utf-8") as handle:
+            source = handle.read()
+        used = re.findall(r'\bt\(\s*"([^"]+)"\)', source)
+        self.assertGreater(len(used), 20)
+        self.assertEqual([text for text in used if text not in watchdog.RUSSIAN], [])
+
+    def test_russian_message(self):
+        watchdog.set_language("ru")
+        events = [watchdog.Event("problem", "a", "x"), watchdog.Event("recovered", "b", "y")]
+        self.assertEqual(watchdog.format_message("box", events),
+                         "🔴 Проблема на box\n• x\n\n🟢 Восстановлено на box\n• y")
+        self.assertEqual(watchdog.format_duration(3 * 3600 + 60), "3 ч 1 мин")
+
+    def test_unknown_language_is_explained(self):
+        with self.assertRaisesRegex(ValueError, "MESSAGE_LANG"):
+            watchdog.set_language("xx")
+
+    def test_lang_command_changes_only_its_line(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch("builtins.print"):
+            path = os.path.join(folder, "config.env")
+            for before, after in (("A=1\nMESSAGE_LANG=en\nB=2\n", "A=1\nMESSAGE_LANG=ru\nB=2\n"),
+                                  ("A=1\n", "A=1\nMESSAGE_LANG=ru\n")):
+                with open(path, "w") as handle:
+                    handle.write(before)
+                watchdog.command_lang(path, "ru")
+                self.assertEqual(watchdog.read_file(path), after)
+
+
+class ProcessTest(unittest.TestCase):
+    def test_name_with_brackets(self):
+        text = "7 (a (b) c) S " + " ".join(str(n) for n in range(1, 40))
+        self.assertEqual(watchdog.parse_process(text), ("a (b) c", 11 + 12, 21))
+
+    def test_top_is_grouped_and_skips_small_ones(self):
+        usage = [("php", 20), ("php", 30), ("db", 15), ("idle", 0)]
+        self.assertEqual(watchdog.format_top(usage, 100), ", top: php 50%, db 15%")
+        self.assertEqual(watchdog.format_top([], 100), "")
+
+
+class RetryTest(unittest.TestCase):
+    def test_only_lost_connections_are_retried(self):
+        action = mock.Mock(side_effect=[watchdog.Unreachable("x"), "ok"])
+        with mock.patch.object(watchdog.time, "sleep"):
+            self.assertEqual(watchdog.retry(action), "ok")
+        refused = mock.Mock(side_effect=RuntimeError("bad token"))
+        with self.assertRaises(RuntimeError):
+            watchdog.retry(refused)
+        self.assertEqual(refused.call_count, 1)
+
+    def test_pairing_survives_a_lost_connection(self):
+        update = {"update_id": 1, "message": {"chat": {"id": 42}, "text": "/start abc"}}
+        answers = [watchdog.Unreachable("x"), {"username": "bot"},
+                   watchdog.Unreachable("x"), [update]]
+        with mock.patch.object(watchdog, "call_telegram", side_effect=answers), \
+                mock.patch.object(watchdog.secrets, "token_hex", return_value="abc"), \
+                mock.patch.object(watchdog.time, "sleep"), \
+                mock.patch("sys.stderr"), mock.patch("builtins.print") as output:
+            watchdog.command_pair(Config({}))
+        self.assertEqual(output.call_args[0], (42,))
 
 
 class ReportTest(unittest.TestCase):

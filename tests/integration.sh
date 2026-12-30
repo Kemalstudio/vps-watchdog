@@ -34,6 +34,8 @@ unset TELEGRAM_API BOT_TOKEN
 [[ "$(stat -c '%a %U' $CONFIG)" == "600 root" ]] || { echo "FAIL: config is readable by others"; exit 1; }
 systemctl is-enabled --quiet vps-watchdog.timer
 systemctl stop vps-watchdog.timer  # from here on we start every run ourselves
+mkdir -p /run/systemd/system/vps-watchdog.service.d  # we start it far more often than the timer
+printf "[Unit]\nStartLimitIntervalSec=0\n" >/run/systemd/system/vps-watchdog.service.d/test.conf
 
 printf '[Service]\nExecStart=/bin/sleep infinity\n' >/run/systemd/system/demo.service
 systemctl daemon-reload
@@ -52,6 +54,21 @@ expect "• Service demo: inactive"
 systemctl start demo
 systemctl start vps-watchdog
 expect "• Service demo: active"
+
+echo "== busy server names the process"
+{ echo "MEMORY_LIMIT=0"; echo "FAIL_AFTER=1"; } >>$CONFIG
+systemctl start vps-watchdog
+expect "(limit 0%), top: "
+
+echo "== Russian"
+vps-watchdog lang ru
+[[ "$(stat -c '%a %U' $CONFIG)" == "600 root" ]] || { echo "FAIL: config rights changed"; exit 1; }
+systemctl stop demo
+systemctl start vps-watchdog
+systemctl start vps-watchdog
+expect "🔴 Проблема на"
+expect "• Сервис demo: остановлен"
+vps-watchdog lang en
 
 echo "== report and uninstall"
 vps-watchdog report

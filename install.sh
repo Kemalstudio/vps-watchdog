@@ -10,7 +10,9 @@ CONFIG_DIR=/etc/vps-watchdog
 CONFIG="${CONFIG_DIR}/config.env"
 UNIT_DIR=/etc/systemd/system
 
-die() { echo "error: $*" >&2; exit 1; }
+# Every message is given twice: English, then Russian
+say() { if [[ "${MESSAGE_LANG:-en}" == ru ]]; then echo "$2"; else echo "$1"; fi; }
+die() { echo "error: $(say "$1" "${2:-$1}")" >&2; exit 1; }
 
 uninstall() {
     systemctl disable --now vps-watchdog.timer 2>/dev/null || true
@@ -33,12 +35,33 @@ fetch() {
     fi
 }
 
+has_terminal() { { : </dev/tty; } 2>/dev/null; }
+
+# ask PROMPT VARIABLE [-s]: with -s the typed text stays hidden
 ask() {
-    local prompt="$1" variable="$2" answer
+    local prompt="$1" variable="$2" hidden="${3:-}" answer
     [[ -n "${!variable:-}" ]] && return
-    { : </dev/tty; } 2>/dev/null || die "no terminal to ask for ${variable}; pass it as a variable"
-    read -r -p "$prompt" answer </dev/tty
+    has_terminal || die "no terminal to ask for ${variable}; pass it as a variable"
+    if [[ "$hidden" == "-s" ]]; then
+        read -rs -p "$prompt" answer </dev/tty
+        echo >/dev/tty
+    else
+        read -r -p "$prompt" answer </dev/tty
+    fi
     printf -v "$variable" '%s' "$answer"
+}
+
+choose_language() {
+    local answer=""
+    MESSAGE_LANG="${MESSAGE_LANG:-}"
+    if [[ -z "$MESSAGE_LANG" ]] && has_terminal; then
+        read -r -p "Language / Язык:  1) English  2) Русский  [1]: " answer </dev/tty
+    fi
+    case "${MESSAGE_LANG:-$answer}" in
+        2|ru) MESSAGE_LANG=ru ;;
+        *) MESSAGE_LANG=en ;;
+    esac
+    export MESSAGE_LANG
 }
 
 main() {
@@ -58,19 +81,25 @@ main() {
     fetch systemd/vps-watchdog.timer "$TMP_DIR/vps-watchdog.timer"
 
     if [[ -f "$CONFIG" ]]; then
-        echo "Keeping existing settings: ${CONFIG}"
+        MESSAGE_LANG="$(sed -n 's/^MESSAGE_LANG=//p' "$CONFIG" | tail -n 1)"
+        say "Keeping existing settings: ${CONFIG}" "Настройки сохранены: ${CONFIG}"
     else
+        choose_language
         BOT_TOKEN="${BOT_TOKEN:-}"
         CHAT_ID="${CHAT_ID:-}"
-        ask "Telegram bot token (from @BotFather): " BOT_TOKEN
-        [[ "$BOT_TOKEN" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] || die "this does not look like a bot token"
+        ask "$(say "Telegram bot token from @BotFather (hidden while you type): " \
+                   "Токен бота от @BotFather (при вводе не виден): ")" BOT_TOKEN -s
+        [[ "$BOT_TOKEN" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] ||
+            die "this does not look like a bot token" "это не похоже на токен бота"
         if [[ -z "$CHAT_ID" ]]; then
             CHAT_ID="$(BOT_TOKEN="$BOT_TOKEN" python3 "$TMP_DIR/watchdog.py" pair)" || CHAT_ID=""
         fi
-        ask "Telegram chat ID (a number, @userinfobot shows it): " CHAT_ID
-        [[ "$CHAT_ID" =~ ^-?[0-9]+$ ]] || die "the chat ID must be a number"
+        ask "$(say "Telegram chat ID (a number, @userinfobot shows it): " \
+                   "Твой Telegram ID (число, его покажет @userinfobot): ")" CHAT_ID
+        [[ "$CHAT_ID" =~ ^-?[0-9]+$ ]] || die "the chat ID must be a number" "ID должен быть числом"
         sed -i -e "s|^BOT_TOKEN=.*|BOT_TOKEN=${BOT_TOKEN}|" \
-               -e "s|^CHAT_ID=.*|CHAT_ID=${CHAT_ID}|" "$TMP_DIR/config.env"
+               -e "s|^CHAT_ID=.*|CHAT_ID=${CHAT_ID}|" \
+               -e "s|^MESSAGE_LANG=.*|MESSAGE_LANG=${MESSAGE_LANG}|" "$TMP_DIR/config.env"
         install -d -m 700 "$CONFIG_DIR"
         install -m 600 "$TMP_DIR/config.env" "$CONFIG"
     fi
@@ -84,11 +113,14 @@ main() {
     systemctl enable --now vps-watchdog.timer
 
     if "$BIN" test; then
-        echo "Done. The server is checked every minute."
+        say "Done. The server is checked every minute." "Готово. Сервер проверяется каждую минуту."
     else
-        echo "Installed, but the test message failed. Fix ${CONFIG}, then run: sudo vps-watchdog test"
+        say "Installed, but the test message failed. Fix ${CONFIG}, then run: sudo vps-watchdog test" \
+            "Установлено, но тестовое сообщение не дошло. Исправь ${CONFIG} и выполни: sudo vps-watchdog test"
     fi
-    echo "Settings: ${CONFIG}   Current state: sudo vps-watchdog"
+    say "Settings: ${CONFIG}   Current state: sudo vps-watchdog" \
+        "Настройки: ${CONFIG}   Состояние: sudo vps-watchdog"
+    say "На русском: sudo vps-watchdog lang ru" "In English: sudo vps-watchdog lang en"
 }
 
 main "$@"
