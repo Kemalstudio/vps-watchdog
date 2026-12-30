@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.0
+
+### Added
+
+- Russian language: choose it in the installer or run `sudo vps-watchdog lang ru`
+- CPU and memory alerts name the processes that use the most
+- Hint to press Start when Telegram answers "chat not found"
+
+### Fixed
+
+- The installer no longer shows the bot token on the screen
+- Finding the chat ID and the test message survive a lost connection
+
+To update, run the install command again. Your settings are kept.
+
 ## 1.0.0
 
 ### Added

@@ -1,5 +1,7 @@
 # vps-watchdog
 
+**English** | [Русский](README.ru.md)
+
 [![Release](https://img.shields.io/github/v/release/Kemalstudio/vps-watchdog)](https://github.com/Kemalstudio/vps-watchdog/releases)
 [![Tests](https://github.com/Kemalstudio/vps-watchdog/actions/workflows/tests.yml/badge.svg)](https://github.com/Kemalstudio/vps-watchdog/actions/workflows/tests.yml)
 
@@ -13,6 +15,8 @@ Lightweight VPS monitoring with Telegram alerts. One Python file, no dependencie
 - Services you choose, plus any systemd unit in the `failed` state
 - SSL certificates that are about to expire
 - Server restarts
+
+CPU and memory alerts name the processes that use the most. Messages are in English or Russian.
 
 You get one message when a problem starts, one when it ends, and a reminder every 24 hours in between. Short CPU and memory spikes are ignored. A daily report is optional.
 
@@ -29,7 +33,7 @@ You need a Linux server with systemd and Python 3.8+ (Ubuntu 20.04+, Debian 11+)
 curl -fsSL https://raw.githubusercontent.com/Kemalstudio/vps-watchdog/main/install.sh | sudo bash
 ```
 
-The installer asks for the token and prints a one-time link to your bot. Open it and press **Start**: your chat is found automatically and you get a test message.
+The installer asks for the language and the token (it stays hidden) and prints a one-time link to your bot. Open it and press **Start**: your chat is found automatically and you get a test message.
 
 ## Configure
 
@@ -50,6 +54,7 @@ See [config.example.env](config.example.env) for every option.
 sudo vps-watchdog          # show all checks now
 sudo vps-watchdog test     # send a test message
 sudo vps-watchdog report   # send the full report now
+sudo vps-watchdog lang ru  # Russian messages; lang en for English
 journalctl -u vps-watchdog # logs
 ```
 
