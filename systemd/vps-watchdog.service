@@ -8,10 +8,11 @@ Type=oneshot
 ExecStart=/usr/local/bin/vps-watchdog run
 EnvironmentFile=/etc/vps-watchdog/config.env
 StateDirectory=vps-watchdog
-TimeoutStartSec=50
+TimeoutStartSec=180
 
-# Runs as a temporary unprivileged user, not as root
-DynamicUser=yes
+# Runs as its own unprivileged user, not as root. DynamicUser is not used: without
+# libnss-systemd, missing on some minimal servers, D-Bus rejects such users.
+User=vps-watchdog
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only

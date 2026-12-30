@@ -16,7 +16,9 @@ uninstall() {
     systemctl disable --now vps-watchdog.timer 2>/dev/null || true
     rm -f "$BIN" "${UNIT_DIR}/vps-watchdog.service" "${UNIT_DIR}/vps-watchdog.timer"
     systemctl daemon-reload
+    systemctl stop vps-watchdog.service 2>/dev/null || true
     rm -rf /var/lib/vps-watchdog /var/lib/private/vps-watchdog
+    userdel vps-watchdog 2>/dev/null || true
     echo "Removed. Your settings are still in ${CONFIG_DIR}; delete that folder if you do not need them."
 }
 
@@ -61,8 +63,11 @@ main() {
         BOT_TOKEN="${BOT_TOKEN:-}"
         CHAT_ID="${CHAT_ID:-}"
         ask "Telegram bot token (from @BotFather): " BOT_TOKEN
-        ask "Telegram chat ID: " CHAT_ID
         [[ "$BOT_TOKEN" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] || die "this does not look like a bot token"
+        if [[ -z "$CHAT_ID" ]]; then
+            CHAT_ID="$(BOT_TOKEN="$BOT_TOKEN" python3 "$TMP_DIR/watchdog.py" pair)" || CHAT_ID=""
+        fi
+        ask "Telegram chat ID (a number, @userinfobot shows it): " CHAT_ID
         [[ "$CHAT_ID" =~ ^-?[0-9]+$ ]] || die "the chat ID must be a number"
         sed -i -e "s|^BOT_TOKEN=.*|BOT_TOKEN=${BOT_TOKEN}|" \
                -e "s|^CHAT_ID=.*|CHAT_ID=${CHAT_ID}|" "$TMP_DIR/config.env"
@@ -72,6 +77,9 @@ main() {
 
     install -m 755 "$TMP_DIR/watchdog.py" "$BIN"
     install -m 644 "$TMP_DIR/vps-watchdog.service" "$TMP_DIR/vps-watchdog.timer" "$UNIT_DIR/"
+    id vps-watchdog &>/dev/null ||
+        useradd --system --user-group --no-create-home --home-dir /nonexistent \
+                --shell /usr/sbin/nologin vps-watchdog
     systemctl daemon-reload
     systemctl enable --now vps-watchdog.timer
 

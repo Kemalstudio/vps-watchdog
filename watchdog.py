@@ -8,6 +8,7 @@ then exits. A systemd timer starts it every minute. Standard library only.
 import argparse
 import json
 import os
+import secrets
 import shutil
 import socket
 import ssl
@@ -19,12 +20,13 @@ import urllib.parse
 import urllib.request
 from collections import namedtuple
 
-__version__ = "0.1.0"
+__version__ = "1.0.0"
 
 DEFAULT_CONFIG = "/etc/vps-watchdog/config.env"
 DEFAULT_STATE_DIR = "/var/lib/vps-watchdog"
 SSL_CACHE_SECONDS = 6 * 3600
 TELEGRAM_LIMIT = 4000
+PAIR_SECONDS = 180
 
 # key: "group:name", used to remember the check between runs
 # after: how many failed runs in a row are needed before an alert
@@ -77,6 +79,13 @@ class Config:
         self.ssl_days = number("SSL_DAYS", 14)
         self.fail_after = max(1, number("FAIL_AFTER", 3))
         self.remind_hours = number("REMIND_HOURS", 24)
+        self.notify_reboot = as_bool(values.get("NOTIFY_REBOOT") or "true")
+        self.report_hour = number("DAILY_REPORT_HOUR", -1)
+        if not -1 <= self.report_hour <= 23:
+            raise ValueError("DAILY_REPORT_HOUR must be between 0 and 23, or empty")
+        self.heartbeat_url = values.get("HEARTBEAT_URL", "")
+        if self.heartbeat_url and not self.heartbeat_url.startswith(("https://", "http://")):
+            raise ValueError("HEARTBEAT_URL must start with https:// or http://")
 
 
 def load_config(path):
@@ -241,6 +250,9 @@ def run_checks(config, state, now):
         except Exception as error:  # one broken check must not stop the others
             broken.add(group)
             print("check %s failed: %s" % (group, error), file=sys.stderr)
+            results.append(Result("check:" + group, "Check " + group, False,
+                                  "cannot run, see journalctl -u vps-watchdog",
+                                  config.fail_after))
     return results, broken
 
 
@@ -311,20 +323,35 @@ def format_message(server_name, events):
         lines = ["• " + event.text for event in events if event.kind == kind]
         if lines:
             parts.append("%s on %s\n%s" % (heading, server_name, "\n".join(lines)))
-    message = "\n\n".join(parts)
-    return message if len(message) <= TELEGRAM_LIMIT else message[:TELEGRAM_LIMIT] + "\n…"
+    return "\n\n".join(parts)
+
+
+def format_report(server_name, results):
+    lines = ["📋 Daily report for %s" % server_name]
+    lines += ["%s %s: %s" % ("🟢" if result.ok else "🔴", result.title, result.detail)
+              for result in results]
+    return "\n".join(lines)
+
+
+def report_due(config, state, now):
+    """Return today's date if the report must be sent now, otherwise None."""
+    local = time.localtime(now)
+    today = time.strftime("%Y-%m-%d", local)
+    if local.tm_hour == config.report_hour and state.get("report_date") != today:
+        return today
+    return None
 
 
 # --- Telegram and state ----------------------------------------------------
 
-def send_telegram(config, text):
-    if not config.bot_token or not config.chat_id:
-        raise RuntimeError("BOT_TOKEN and CHAT_ID are not set")
-    url = "%s/bot%s/sendMessage" % (config.telegram_api, config.bot_token)
-    data = urllib.parse.urlencode({"chat_id": config.chat_id, "text": text}).encode()
+def call_telegram(config, method, params=None, timeout=10):
+    if not config.bot_token:
+        raise RuntimeError("BOT_TOKEN is not set")
+    url = "%s/bot%s/%s" % (config.telegram_api, config.bot_token, method)
+    data = urllib.parse.urlencode(params or {}).encode()
     try:
-        with urllib.request.urlopen(url, data=data, timeout=10) as response:
-            response.read()
+        with urllib.request.urlopen(url, data=data, timeout=timeout) as response:
+            return json.loads(response.read().decode())["result"]
     except urllib.error.HTTPError as error:
         try:
             reason = json.loads(error.read().decode())["description"]
@@ -333,6 +360,32 @@ def send_telegram(config, text):
         raise RuntimeError("Telegram answered %d: %s" % (error.code, reason))
     except OSError as error:
         raise RuntimeError("cannot reach Telegram: %s" % getattr(error, "reason", error))
+
+
+def send_telegram(config, text):
+    if not config.chat_id:
+        raise RuntimeError("CHAT_ID is not set")
+    if len(text) > TELEGRAM_LIMIT:
+        text = text[:TELEGRAM_LIMIT] + "\n…"
+    call_telegram(config, "sendMessage", {"chat_id": config.chat_id, "text": text})
+
+
+def find_chat(updates, code):
+    """Return the chat that sent the one-time code, so a stranger cannot be paired."""
+    for update in updates:
+        message = update.get("message") or {}
+        if message.get("text", "").split()[-1:] == [code]:
+            return message["chat"]["id"]
+    return None
+
+
+def send_heartbeat(config):
+    """Tell an external service we are alive. It raises the alarm when this stops."""
+    try:
+        with urllib.request.urlopen(config.heartbeat_url, timeout=5) as response:
+            response.read()
+    except (OSError, ValueError) as error:
+        print("heartbeat failed: %s" % getattr(error, "reason", error), file=sys.stderr)
 
 
 def load_state(path):
@@ -361,23 +414,33 @@ def command_run(config):
     state, now = load_state(path), time.time()
     results, broken = run_checks(config, state, now)
     events = evaluate(results, broken, state["checks"], now, config.remind_hours)
+    # State changes only after Telegram accepted the message, so nothing gets lost.
     try:
+        boot_id = read_file("/proc/sys/kernel/random/boot_id").strip()
+        if config.notify_reboot and state.get("boot_id", boot_id) != boot_id:
+            send_telegram(config, "🔄 %s was restarted" % config.server_name)
+        state["boot_id"] = boot_id
         if events:
             send_telegram(config, format_message(config.server_name, events))
             mark_sent(events, state["checks"], now)
             print("sent %d event(s)" % len(events))
+        today = report_due(config, state, now)
+        if today:
+            send_telegram(config, format_report(config.server_name, results))
+            state["report_date"] = today
     finally:
         save_state(path, state)
+    # Skipped when Telegram fails: the external service then reports the silence.
+    if config.heartbeat_url:
+        send_heartbeat(config)
     return 0
 
 
 def command_status(config):
-    results, broken = run_checks(config, {}, time.time())
+    results, _ = run_checks(config, {}, time.time())
     for result in results:
         print("%-5s %-28s %s" % ("OK" if result.ok else "FAIL", result.title, result.detail))
-    for group in sorted(broken):
-        print("%-5s %-28s could not be checked" % ("?", group))
-    return 0 if not broken and all(result.ok for result in results) else 1
+    return 0 if all(result.ok for result in results) else 1
 
 
 def command_test(config):
@@ -386,16 +449,45 @@ def command_test(config):
     return 0
 
 
+def command_report(config):
+    results, _ = run_checks(config, {}, time.time())
+    send_telegram(config, format_report(config.server_name, results))
+    print("Report sent.")
+    return 0
+
+
+def command_pair(config):
+    """Print the chat ID of whoever opens the one-time link. Used by install.sh."""
+    code = secrets.token_hex(8)
+    bot = call_telegram(config, "getMe")["username"]
+    print("Open this link and press Start:\n\n  https://t.me/%s?start=%s\n\nWaiting..."
+          % (bot, code), file=sys.stderr)
+    deadline, offset = time.time() + PAIR_SECONDS, 0
+    while time.time() < deadline:
+        updates = call_telegram(config, "getUpdates",
+                                {"offset": offset, "timeout": 10}, timeout=20)
+        chat_id = find_chat(updates, code)
+        if chat_id is not None:
+            print(chat_id)
+            return 0
+        if updates:
+            offset = updates[-1]["update_id"] + 1
+        time.sleep(1)
+    raise RuntimeError("nobody opened the link in time")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="vps-watchdog", description=__doc__.split("\n")[0])
     parser.add_argument("command", nargs="?", default="status",
-                        choices=["status", "test", "run"],
+                        choices=["status", "test", "report", "run", "pair"],
                         help="status: print all checks (default); test: send a test "
-                             "message; run: check and alert, used by the timer")
+                             "message; report: send the full report now; run: check and "
+                             "alert, used by the timer; pair: find your chat ID")
     parser.add_argument("--config", default=DEFAULT_CONFIG)
     parser.add_argument("--version", action="version", version=__version__)
     args = parser.parse_args(argv)
-    commands = {"status": command_status, "test": command_test, "run": command_run}
+    commands = {"status": command_status, "test": command_test,
+                "report": command_report, "run": command_run, "pair": command_pair}
     try:
         return commands[args.command](load_config(args.config))
     except PermissionError as error:
