@@ -221,3 +221,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# vps-watchdog: real settings contain a bot token
+*.env
+!config.example.env

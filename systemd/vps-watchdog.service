@@ -1,0 +1,20 @@
+[Unit]
+Description=VPS health check with Telegram alerts
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/vps-watchdog run
+EnvironmentFile=/etc/vps-watchdog/config.env
+StateDirectory=vps-watchdog
+TimeoutStartSec=50
+
+# Runs as a temporary unprivileged user, not as root
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
