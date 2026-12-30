@@ -1,40 +1,35 @@
 # vps-watchdog
 
+[![Release](https://img.shields.io/github/v/release/Kemalstudio/vps-watchdog)](https://github.com/Kemalstudio/vps-watchdog/releases)
 [![Tests](https://github.com/Kemalstudio/vps-watchdog/actions/workflows/tests.yml/badge.svg)](https://github.com/Kemalstudio/vps-watchdog/actions/workflows/tests.yml)
 
 Lightweight VPS monitoring with Telegram alerts. One Python file, no dependencies, no dashboard to host.
 
-```text
-🔴 Problem on my-vps
-• Disk /: 91% used, 4.2 GB free (limit 85%)
-• Service nginx: failed
-
-🟢 Recovered on my-vps
-• Service nginx: active (lasted 6 min)
-```
+<img src="docs/demo.svg" width="520" alt="Example alerts: disk is 91% full and nginx has failed, then nginx has recovered">
 
 ## What it checks
 
 - CPU, memory and disk usage
 - Services you choose, plus any systemd unit in the `failed` state
 - SSL certificates that are about to expire
+- Server restarts
 
-You get one message when a problem starts, one when it ends, and a reminder every 24 hours in between. Short CPU and memory spikes are ignored.
+You get one message when a problem starts, one when it ends, and a reminder every 24 hours in between. Short CPU and memory spikes are ignored. A daily report is optional.
 
 ## Install
+
+It is light: about 20 MB of memory for one or two seconds each minute, nothing in between.
 
 You need a Linux server with systemd and Python 3.8+ (Ubuntu 20.04+, Debian 11+).
 
 1. Create a bot with [@BotFather](https://t.me/BotFather) and copy its token.
-2. Open your new bot and press **Start**, otherwise it cannot write to you.
-3. Get your numeric chat ID, for example from [@userinfobot](https://t.me/userinfobot).
-4. Run on the server:
+2. Run on the server:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Kemalstudio/vps-watchdog/main/install.sh | sudo bash
 ```
 
-The installer asks for the token and chat ID, then sends a test message.
+The installer asks for the token and prints a one-time link to your bot. Open it and press **Start**: your chat is found automatically and you get a test message.
 
 ## Configure
 
@@ -44,6 +39,7 @@ Settings are in `/etc/vps-watchdog/config.env` and apply from the next check, no
 SERVICES=nginx docker postgresql
 SSL_DOMAINS=example.com
 DISK_LIMIT=85
+DAILY_REPORT_HOUR=9
 ```
 
 See [config.example.env](config.example.env) for every option.
@@ -53,6 +49,7 @@ See [config.example.env](config.example.env) for every option.
 ```bash
 sudo vps-watchdog          # show all checks now
 sudo vps-watchdog test     # send a test message
+sudo vps-watchdog report   # send the full report now
 journalctl -u vps-watchdog # logs
 ```
 
@@ -64,17 +61,21 @@ curl -fsSL https://raw.githubusercontent.com/Kemalstudio/vps-watchdog/main/insta
 
 ## Security
 
-- The check runs as a temporary unprivileged user, not as root.
+- The check runs as its own unprivileged user, not as root.
 - The bot token is stored in a file only root can read.
-- It opens no ports and sends data only to Telegram.
+- It opens no ports and sends your server data only to Telegram.
 
-## Limitations
+Found a vulnerability? See [SECURITY.md](SECURITY.md).
 
-It runs on the server itself, so it cannot tell you when the whole server is down. Use an external uptime check for that.
+## When the whole server goes down
+
+A program on the server cannot report that the server itself is dead. For that, create a free check on [healthchecks.io](https://healthchecks.io) or a similar service and put its URL into `HEARTBEAT_URL`. vps-watchdog opens the URL after every successful run, and the service warns you when that stops.
 
 ## Contributing
 
-Issues and pull requests are welcome. Run the tests with `python3 -m unittest discover -s tests`.
+Issues and pull requests are welcome. Run the tests with `python3 -m unittest discover -s tests`. CI also installs the program on a real systemd machine, see [tests/integration.sh](tests/integration.sh).
+
+Follow [@Kemalstudio](https://github.com/Kemalstudio) for more DevOps tools.
 
 ## License
 
